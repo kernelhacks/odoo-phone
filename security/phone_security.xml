@@ -17,4 +17,20 @@
         <field name="comment">Manage SIP accounts and global telephony configuration.</field>
         <field name="privilege_id" ref="privilege_phone"/>
     </record>
+
+    <record id="rule_phone_call_own" model="ir.rule">
+        <field name="name">Phone calls: each user has their own</field>
+        <field name="model_id" ref="model_phone_call"/>
+        <field name="groups" eval="[Command.link(ref('base.group_user'))]"/>
+        <field name="domain_force">[('user_id', '=', user.id)]</field>
+    </record>
+
+    <record id="rule_phone_call_manager" model="ir.rule">
+        <field name="name">Phone calls: managers see and delete those of everybody</field>
+        <field name="model_id" ref="model_phone_call"/>
+        <field name="groups" eval="[Command.link(ref('group_phone_manager'))]"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+        <field name="perm_create" eval="False"/>
+        <field name="perm_write" eval="False"/>
+    </record>
 </odoo>

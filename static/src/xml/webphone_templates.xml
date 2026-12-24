@@ -7,34 +7,52 @@
         >
             <div class="o_webphone_history_panel" t-att-class="{'o_webphone_history_panel--open': state.historyPanelOpen}">
                 <div class="o_webphone_history__header d-flex justify-content-between align-items-center">
-                    <span><i class="fa fa-clock me-1"/>Recent calls</span>
+                    <span><i class="fa fa-history me-1"/>Recent calls</span>
+                    <button type="button" class="btn btn-link btn-sm p-0" t-on-click="onOpenHistory">
+                        See all
+                    </button>
                 </div>
-                <div class="o_webphone_history__list">
-                    <t t-if="state.callHistory.length">
-                        <t t-foreach="state.callHistory" t-as="entry" t-key="entry.id">
-                            <div class="o_webphone_history__item">
-                                <div class="o_webphone_history__icon">
-                                    <i t-att-class="getCallDirectionIcon(entry.direction)"/>
-                                </div>
-                                <div class="o_webphone_history__meta flex-grow-1">
-                                    <div class="o_webphone_history__name" t-esc="entry.name"/>
-                                    <div
-                                        t-if="entry.number and entry.number != entry.name"
-                                        class="o_webphone_history__cid text-muted small"
-                                    >
-                                        <t t-esc="entry.number"/>
-                                    </div>
-                                    <div class="o_webphone_history__time small text-muted">
-                                        <t t-esc="formatHistoryTimestamp(entry.time)"/>
-                                    </div>
-                                </div>
-                                <span class="badge rounded-pill bg-light text-muted">
-                                    <t t-esc="getCallDirectionLabel(entry.direction)"/>
-                                </span>
+                <div t-if="state.historyError" class="small text-danger mb-1">
+                    The history could not be updated.
+                </div>
+                <div t-if="state.callHistory" class="o_webphone_history__list">
+                    <div
+                        t-foreach="state.callHistory"
+                        t-as="call"
+                        t-key="call.id"
+                        class="o_webphone_history__item"
+                    >
+                        <div class="o_webphone_history__icon">
+                            <i t-att-class="getHistoryIcon(call)"/>
+                        </div>
+                        <div class="o_webphone_history__meta">
+                            <div
+                                class="o_webphone_history__name text-truncate"
+                                t-att-class="{'text-danger': call.outcome === 'missed'}"
+                                t-att-title="call.name"
+                                t-esc="call.name"
+                            />
+                            <div
+                                t-if="call.number !== call.name"
+                                class="o_webphone_history__cid text-muted text-truncate"
+                                t-esc="call.number"
+                            />
+                            <div class="o_webphone_history__time small text-muted">
+                                <t t-esc="formatHistoryTimestamp(call.date)"/> ·
+                                <t t-esc="call.outcome === 'answered' ? formatCallDuration(call.seconds) : call.outcome_label"/>
                             </div>
-                        </t>
-                    </t>
-                    <div t-else="" class="small text-muted">No calls yet.</div>
+                        </div>
+                        <button
+                            type="button"
+                            class="btn btn-sm btn-light"
+                            title="Call"
+                            t-att-disabled="!canCallBack(call)"
+                            t-on-click="() => this.onCallNumber(call.number)"
+                        >
+                            <i class="fa fa-phone"/>
+                        </button>
+                    </div>
+                    <div t-if="!state.callHistory.length" class="small text-muted">No calls yet.</div>
                 </div>
             </div>
 
@@ -45,9 +63,11 @@
                     <button
                         type="button"
                         class="btn btn-sm btn-outline-secondary me-2 o_webphone_history_toggle"
+                        t-att-class="{ active: state.historyPanelOpen }"
+                        title="Recent calls"
                         t-on-click="onToggleHistoryPanel"
                     >
-                        <i t-att-class="state.historyPanelOpen ? 'fa fa-angle-right' : 'fa fa-angle-left'"/>
+                        <i class="fa fa-history"/>
                     </button>
                     <div class="o_webphone_panel__header-title">
                         <span class="fw-semibold">Webphone</span>

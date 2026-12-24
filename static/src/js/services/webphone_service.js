@@ -6,6 +6,7 @@ import { _t } from "@web/core/l10n/translation";
 import { registry } from "@web/core/registry";
 import { rpc as rpcRequest } from "@web/core/network/rpc";
 import { user } from "@web/core/user";
+import { session as webSession } from "@web/session";
 
 const LOCAL_SIP_URL = "/phone/static/lib/sipjs/sip-0.21.2.min.js";
 
@@ -52,7 +53,8 @@ registry.category("services").add("webphone", {
             holdActive: false,
             muted: false,
             callDuration: 0,
-            callHistory: [],
+            callHistory: null, // the latest calls, once they have been read
+            historyError: false,
             historyPanelOpen: false,
             callDirection: "idle", // 'incoming', 'outgoing', 'transfer', etc.
             activeCall: null,
@@ -60,6 +62,7 @@ registry.category("services").add("webphone", {
         });
 
         const PHONE_NAME = `phone.webphone.${user.userId}`;
+        const UNSENT_CALLS = `${PHONE_NAME}.calls.${webSession.db}`;
         let sipLibraryPromise = null;
         let initPromise = null;
         let userAgent = null;
@@ -71,12 +74,12 @@ registry.category("services").add("webphone", {
         let secondaryAudioElement = null;
         let attendedSession = null;
         let currentSessionOnHold = false;
-        const MAX_CALL_HISTORY = 20;
         const localStreams = new Set();
         let localAudioMuted = false;
         let callTimerId = null;
         let callTimerStart = null;
-        let callHistoryCounter = 0;
+        const openCalls = new Map(); // what will go into the history when each one ends
+        let historyUpdate = Promise.resolve();
         let earlyMediaActive = false;
         let heldCall = null;
         let answering = false;
@@ -98,6 +101,7 @@ registry.category("services").add("webphone", {
         };
 
         const stopUserAgent = async () => {
+            [...openCalls.keys()].forEach((session) => endCall(session));
             cancelRetry();
             clearAttendedState({ hangupSession: true, resumeMain: false });
             if (heldCall) {
@@ -225,19 +229,98 @@ registry.category("services").add("webphone", {
             state.callDuration = 0;
         };
 
-        const recordCallHistory = (number, direction = "unknown", name = null) => {
-            const cleaned = (number || "").trim();
-            if (!cleaned) {
-                return;
+        const readUnsentCalls = () =>
+            JSON.parse(browser.localStorage.getItem(UNSENT_CALLS) || "[]");
+
+        const writeUnsentCalls = (calls) =>
+            browser.localStorage.setItem(UNSENT_CALLS, JSON.stringify(calls));
+
+        // Sends to Odoo the calls that it does not have yet and reads the latest ones. A call
+        // stays in the browser until Odoo confirms it, so that none is lost if the page is
+        // closed or Odoo does not answer: it goes with the next update.
+        const updateHistory = () => {
+            historyUpdate = historyUpdate.then(async () => {
+                const unsent = readUnsentCalls();
+                const finished = unsent.map(({ startedAt, ...call }) => ({
+                    ...call,
+                    seconds_ago: Math.round((Date.now() - startedAt) / 1000),
+                }));
+                try {
+                    state.callHistory = await rpcRequest(
+                        "/phone/webphone/calls",
+                        { finished },
+                        { silent: true }
+                    );
+                    state.historyError = false;
+                } catch (error) {
+                    console.warn("Error updating the call history", error);
+                    state.historyError = true;
+                    return;
+                }
+                const sent = unsent.map((call) => call.sip_call_id);
+                writeUnsentCalls(readUnsentCalls().filter((call) => !sent.includes(call.sip_call_id)));
+            });
+            return historyUpdate;
+        };
+
+        const sendUnsentCalls = () => {
+            if (readUnsentCalls().length) {
+                updateHistory();
             }
-            const entry = {
-                id: ++callHistoryCounter,
-                number: cleaned,
-                time: Date.now(),
+        };
+
+        // Follows a call from its start, to add it to the history when it ends.
+        const trackCall = (session, direction, number, name = "") => {
+            const { SessionState } = window.SIP;
+            const call = { direction, number, name, startedAt: Date.now() };
+            openCalls.set(session, call);
+            session.stateChange.addListener((newState) => {
+                if (newState === SessionState.Established) {
+                    call.answeredAt = Date.now();
+                } else if (newState === SessionState.Terminating) {
+                    call.cancelled = true; // from here, unless it had been answered
+                } else if (newState === SessionState.Terminated) {
+                    // sip.js gives the reason right after this.
+                    Promise.resolve().then(() => endCall(session));
+                }
+            });
+            return call;
+        };
+
+        const endCall = (session, outcome) => {
+            const call = openCalls.get(session);
+            if (!call) {
+                return; // already in the history
+            }
+            openCalls.delete(session);
+            const { direction, number, name, startedAt, answeredAt } = call;
+            const finished = {
+                sip_call_id: session.request.callId,
                 direction,
-                name: name || cleaned,
+                number,
+                name,
+                outcome: outcome || getOutcome(call),
+                seconds: answeredAt ? Math.round((Date.now() - answeredAt) / 1000) : 0,
+                startedAt,
             };
-            state.callHistory = [entry, ...state.callHistory].slice(0, MAX_CALL_HISTORY);
+            writeUnsentCalls([...readUnsentCalls(), finished]);
+            updateHistory();
+        };
+
+        // Sends the request of an outgoing call and takes note of how the PBX answers it.
+        const inviteAndTrack = (inviter, number, onProgress) => {
+            const call = trackCall(inviter, "outgoing", number);
+            return inviter.invite({
+                requestDelegate: {
+                    onProgress: (response) => {
+                        call.rang ||= response.message.statusCode === 180;
+                        onProgress?.(response);
+                    },
+                    onReject: ({ message: { statusCode } }) => {
+                        call.statusCode = statusCode;
+                    },
+                },
+            });
         };
 
         const setMuteState = (shouldMute) => {
@@ -584,7 +667,10 @@ registry.category("services").add("webphone", {
             if (lost.includes(currentSession)) {
                 onCallTerminated(currentSession);
             }
-            lost.forEach((session) => session.dispose().catch(() => {}));
+            for (const session of lost) {
+                endCall(session, session instanceof window.SIP.Inviter ? "failed" : "missed");
+                session.dispose().catch(() => {});
+            }
             notification.add(_t("The call was lost because the connection to the PBX dropped."), {
                 type: "danger",
             });
@@ -862,18 +948,27 @@ registry.category("services").add("webphone", {
         };
 
         const handleIncomingInvitation = (invitation) => {
+            const { name, number } = getIdentityDetails(invitation.remoteIdentity);
+            trackCall(invitation, "incoming", number, name === number ? "" : name);
             if (pendingIncomingSession) {
                 invitation.reject();
                 return;
             }
             pendingIncomingSession = invitation;
-            const details = getIdentityDetails(invitation.remoteIdentity);
-            state.incomingCaller = details.name;
+            invitation.delegate = {
+                onCancel: ({ request }) => {
+                    // In a group of extensions it stops ringing here when a colleague answers.
+                    const reasons = request.getHeaders("reason").join();
+                    if (/SIP\s*;\s*cause=200|Q\.850\s*;\s*cause=26/i.test(reasons)) {
+                        endCall(invitation, "elsewhere");
+                    }
+                },
+            };
+            state.incomingCaller = name;
             setIncomingRinging(true);
             if (!currentSession) {
                 showIncomingAsCurrent(invitation, "incoming");
             }
-            recordCallHistory(details.number || details.name, "incoming", details.name);
             invitation.stateChange.addListener((newState) => {
                 if (newState === window.SIP.SessionState.Terminated && pendingIncomingSession === invitation) {
                     clearIncoming();
@@ -992,7 +1087,6 @@ registry.category("services").add("webphone", {
                 name: label,
                 number: label,
             };
-            recordCallHistory(label, "outgoing", label);
             state.callStatus = "dialing";
             earlyMediaActive = false;
             state.outgoingRinging = false;
@@ -1005,9 +1099,7 @@ registry.category("services").add("webphone", {
                     },
                 });
                 configureSession(inviter);
-                await inviter.invite({
-                    requestDelegate: { onProgress: handleOutgoingProgress },
-                });
+                await inviteAndTrack(inviter, target, handleOutgoingProgress);
             } catch (error) {
                 console.error("Error placing webphone call", error);
                 notification.add(_t("Unable to place the call."), { type: "danger" });
@@ -1068,6 +1160,7 @@ registry.category("services").add("webphone", {
             if (!pendingIncomingSession) {
                 return;
             }
+            endCall(pendingIncomingSession, "declined");
             pendingIncomingSession.reject();
             clearIncoming();
         };
@@ -1165,6 +1258,9 @@ registry.category("services").add("webphone", {
 
         const toggleHistoryPanel = () => {
             state.historyPanelOpen = !state.historyPanelOpen;
+            if (state.historyPanelOpen) {
+                updateHistory();
+            }
         };
 
         const startConference = async () => {
@@ -1265,7 +1361,7 @@ registry.category("services").add("webphone", {
                 });
                 attendedSession = inviter;
                 configureAttendedSession(inviter);
-                await inviter.invite();
+                await inviteAndTrack(inviter, target);
             } catch (error) {
                 console.error("Error starting attended transfer", error);
                 notification.add(_t("Unable to start the attended transfer."), { type: "danger" });
@@ -1413,7 +1509,9 @@ registry.category("services").add("webphone", {
                 userAgent.transport.disconnect().catch(() => {});
             }
             connect();
+            sendUnsentCalls();
         });
+        sendUnsentCalls();
         phone.wait();
 
         return {
@@ -1534,6 +1632,21 @@ function buildIceServers(account) {
         servers.push({ urls: "stun:stun.l.google.com:19302" });
     }
     return servers;
+}
+
+// How a call went, by what was noted down while it lasted.
+function getOutcome({ direction, answeredAt, cancelled, rang, statusCode }) {
+    if (answeredAt) {
+        return "answered";
+    }
+    if (direction === "incoming") {
+        return "missed";
+    }
+    if ([486, 600].includes(statusCode)) {
+        return "busy";
+    }
+    // The code alone is not enough: some PBXs report as congestion that nobody answered.
+    return cancelled || rang || statusCode === 480 ? "no_answer" : "failed";
 }
 
 function getIdentityDetails(identity) {

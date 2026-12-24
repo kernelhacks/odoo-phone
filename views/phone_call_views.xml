@@ -1,0 +1,110 @@
+<odoo>
+    <record id="view_phone_call_list" model="ir.ui.view">
+        <field name="name">phone.call.list</field>
+        <field name="model">phone.call</field>
+        <field name="arch" type="xml">
+            <list string="Call History" create="0" edit="0" decoration-danger="outcome == 'missed'">
+                <field name="start_date"/>
+                <field name="user_id" groups="phone.group_phone_manager"/>
+                <field name="direction"/>
+                <field name="partner_id"/>
+                <field name="caller_name" optional="show"/>
+                <field name="number" widget="phone"/>
+                <field
+                    name="outcome"
+                    widget="badge"
+                    decoration-success="outcome == 'answered'"
+                    decoration-danger="outcome == 'missed'"
+                    decoration-warning="outcome in ('no_answer', 'busy', 'failed')"
+                />
+                <field name="duration" widget="float_time" options="{'displaySeconds': True}"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_phone_call_form" model="ir.ui.view">
+        <field name="name">phone.call.form</field>
+        <field name="model">phone.call</field>
+        <field name="arch" type="xml">
+            <form string="Call" create="0" edit="0">
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="direction"/>
+                            <field name="partner_id"/>
+                            <field name="caller_name"/>
+                            <field name="number" widget="phone"/>
+                        </group>
+                        <group>
+                            <field name="start_date"/>
+                            <field name="outcome"/>
+                            <field
+                                name="duration"
+                                widget="float_time"
+                                options="{'displaySeconds': True}"
+                            />
+                            <field name="user_id"/>
+                            <field name="sip_call_id" groups="phone.group_phone_manager"/>
+                        </group>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_phone_call_search" model="ir.ui.view">
+        <field name="name">phone.call.search</field>
+        <field name="model">phone.call</field>
+        <field name="arch" type="xml">
+            <search string="Search Calls">
+                <field
+                    name="number"
+                    string="Number or name"
+                    filter_domain="['|', '|', ('number', 'ilike', self), ('caller_name', 'ilike', self), ('partner_id', 'ilike', self)]"
+                />
+                <field name="partner_id"/>
+                <field name="user_id" groups="phone.group_phone_manager"/>
+                <filter
+                    name="my_calls"
+                    string="My Calls"
+                    domain="[('user_id', '=', uid)]"
+                    groups="phone.group_phone_manager"
+                />
+                <separator/>
+                <filter name="incoming" string="Incoming" domain="[('direction', '=', 'incoming')]"/>
+                <filter name="outgoing" string="Outgoing" domain="[('direction', '=', 'outgoing')]"/>
+                <separator/>
+                <filter name="missed" string="Missed" domain="[('outcome', '=', 'missed')]"/>
+                <filter name="answered" string="Answered" domain="[('outcome', '=', 'answered')]"/>
+                <separator/>
+                <filter name="start_date" string="Date" date="start_date"/>
+                <group>
+                    <filter
+                        name="group_by_user"
+                        string="User"
+                        context="{'group_by': 'user_id'}"
+                        groups="phone.group_phone_manager"
+                    />
+                    <filter name="group_by_partner" string="Contact" context="{'group_by': 'partner_id'}"/>
+                    <filter name="group_by_outcome" string="Result" context="{'group_by': 'outcome'}"/>
+                    <filter name="group_by_date" string="Date" context="{'group_by': 'start_date:day'}"/>
+                </group>
+            </search>
+        </field>
+    </record>
+
+    <record id="action_phone_call" model="ir.actions.act_window">
+        <field name="name">Call History</field>
+        <field name="res_model">phone.call</field>
+        <field name="view_mode">list,form</field>
+        <field name="context">{'search_default_my_calls': 1}</field>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_smiling_face">
+                No calls yet
+            </p>
+            <p>
+                Calls made and received with the webphone appear here when they end.
+            </p>
+        </field>
+    </record>
+</odoo>

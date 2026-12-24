@@ -9,6 +9,7 @@ This module embeds a SIP/WebRTC softphone directly inside Odoo. Every internal u
 - Provide a backend client action that loads a softphone UI in the Odoo web client.
 - Floating softphone accessible from every backend screen via the systray phone icon.
 - Calls ring as soon as Odoo is open, without opening the softphone first, and the phone reconnects by itself when it loses the PBX, also during a call.
+- Call history: who called or was called, the contact it belongs to, when, how long and how it went (answered, missed, declined, answered by a colleague, no answer, busy or failed). The latest calls are in the softphone, with a button to call back, and all of them under *Phone -> Call History*.
 - Click-to-call button next to every phone field when viewing CRM, Contacts, etc.
 - Support WebSocket, STUN and TURN configuration for WebRTC connectivity.
 - Bundles `sip.js` locally so no external CDN is required.
@@ -28,6 +29,9 @@ This module embeds a SIP/WebRTC softphone directly inside Odoo. Every internal u
 - The default STUN server (`stun.l.google.com:19302`) is used when no ICE servers are defined.
 - Calls are handled through the embedded SIP.js stack, so browser permissions for microphone access must be granted.
 - The phone works in one browser tab at a time: the first one opened or, from then on, the last one where it was used. The other tabs show who is calling. This needs HTTPS, like the microphone; without it, the phone only connects when the softphone is opened.
+- The history holds the calls that go through the Odoo webphone. Those that come in while the user has no Odoo tab open, or that go through a desk phone, are only in the records of the PBX.
+- Each user sees their own calls and a **Phone Manager** sees and can delete everybody's. Nobody can edit them.
+- If Odoo does not answer when a call ends, the browser keeps the call and adds it to the history later.
 - To use the same extension in several places at once (another computer, a desk phone), the PBX must allow that many registrations for it.
 - If the PBX refuses the password, the phone waits between 5 and 10 minutes before trying again, because many PBXs block the address that insists. After correcting a password in Odoo, the user has to reload the page.
 - Chrome mutes the ringtone until the user clicks on the page for the first time after loading it, although the incoming call is shown. The `AutoplayAllowlist` policy avoids it.

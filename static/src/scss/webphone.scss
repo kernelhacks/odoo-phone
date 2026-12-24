@@ -169,7 +169,7 @@
 }
 
 .o_webphone_history_panel {
-    width: 220px;
+    width: 260px;
     background: var(--o-view-background-color, #fff);
     border: 1px solid rgba(0, 0, 0, 0.08);
     border-radius: 12px;
@@ -183,13 +183,15 @@
     border-right: 0;
     margin-right: -1px;
     align-self: flex-start;
-    transition: transform 0.2s ease, opacity 0.2s ease;
+    transition: transform 0.2s ease, opacity 0.2s ease, visibility 0.2s;
     transform: translateX(-110%);
     opacity: 0;
+    visibility: hidden; // closed, it is still over the page and would take the clicks
 
     &--open {
         transform: translateX(0);
         opacity: 1;
+        visibility: visible;
     }
 }
 
@@ -220,7 +222,7 @@
 }
 
 .o_webphone_history__list {
-    max-height: 260px;
+    max-height: 380px; // about as tall as the phone next to it
     overflow-y: auto;
     display: flex;
     flex-direction: column;
@@ -237,6 +239,7 @@
 }
 
 .o_webphone_history__icon {
+    flex: none;
     width: 32px;
     height: 32px;
     border-radius: 50%;
@@ -250,6 +253,7 @@
     display: flex;
     flex-direction: column;
     flex-grow: 1;
+    min-width: 0; // lets the long names be cut
 }
 
 .o_webphone_history__name {
