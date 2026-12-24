@@ -254,17 +254,26 @@ registry.category("services").add("webphone", {
             }
         };
 
-        // sip.js leaves in place an offer that the PBX refuses, and while it is there
-        // every later attempt to hold or resume the call fails.
-        const rollbackOffer = async (session) => {
+        // sip.js leaves in place an offer that the PBX refuses, and while it is there every
+        // later attempt to hold or resume the call fails. This closes it with what had been
+        // agreed before. It is not a rollback because, after one, Chrome never sends the
+        // microphone again if the call was an incoming one.
+        const discardOffer = async (session) => {
             const connection = session.sessionDescriptionHandler?.peerConnection;
             if (connection?.signalingState !== "have-local-offer") {
                 return;
             }
             try {
-                await connection.setLocalDescription({ type: "rollback" });
+                // The refused one may be on hold, which does not match what was agreed.
+                await connection.setLocalDescription(await connection.createOffer());
+                const { currentLocalDescription: ours, currentRemoteDescription: theirs } = connection;
+                const role = ours.sdp.includes("a=setup:passive") ? "active" : "passive";
+                await connection.setRemoteDescription({
+                    type: "answer",
+                    sdp: theirs.sdp.replace(/a=setup:actpass/g, `a=setup:${role}`),
+                });
             } catch (error) {
-                console.warn("Error undoing a refused hold request", error);
+                console.warn("Error discarding an offer refused by the PBX", error);
             }
         };
 
@@ -300,7 +309,7 @@ registry.category("services").add("webphone", {
             try {
                 await session.invite({
                     sessionDescriptionHandlerModifiers: shouldHold && holdModifier ? [holdModifier] : [],
-                    requestDelegate: { onReject: () => rollbackOffer(session) },
+                    requestDelegate: { onReject: () => discardOffer(session) },
                 });
                 if (session !== currentSession) {
                     // It ended, or gave way to another call, in the meantime.
