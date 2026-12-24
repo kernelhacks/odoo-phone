@@ -29,8 +29,13 @@ class ResUsers(models.Model):
         enabled = accounts.filtered("enabled")
         return (enabled or accounts)[:1]
 
-    def get_my_webphone_config(self):
-        """Used by the web client to obtain the SIP payload."""
+    def _get_my_webphone_config(self):
+        """Return the SIP payload for the web client, credentials included.
+
+        Private on purpose: the account is read in sudo, so under a public name
+        any logged-in user, portal included, could call this over RPC on someone
+        else's id and get their passwords. Expose it only for ``env.user``.
+        """
         self.ensure_one()
         account = self._get_primary_sip_account()
         if not account or not account.enabled:

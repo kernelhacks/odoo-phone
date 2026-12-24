@@ -6,4 +6,4 @@ class PhoneWebphoneController(http.Controller):
     @http.route("/phone/webphone/config", type="jsonrpc", auth="user")
     def phone_webphone_config(self):
         user = request.env.user
-        return user.get_my_webphone_config()
+        return user._get_my_webphone_config()
