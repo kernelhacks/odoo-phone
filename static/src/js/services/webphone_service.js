@@ -1,6 +1,7 @@
 /** @odoo-module **/
 
 import { reactive } from "@odoo/owl";
+import { browser } from "@web/core/browser/browser";
 import { _t } from "@web/core/l10n/translation";
 import { registry } from "@web/core/registry";
 import { rpc as rpcRequest } from "@web/core/network/rpc";
@@ -63,6 +64,7 @@ registry.category("services").add("webphone", {
         let initPromise = null;
         let userAgent = null;
         let registerer = null;
+        let knownAddress = null; // the phone's own over this connection, or one already cancelled
         let currentSession = null;
         let pendingIncomingSession = null;
         let primaryAudioElement = null;
@@ -681,6 +683,23 @@ registry.category("services").add("webphone", {
             }
         };
 
+        // When the computer changes networks, the PBX does not see the old connection die. For
+        // a couple of minutes it goes on counting what was registered over it and, if it only
+        // admits one registration, it refuses the new one. So the same request also cancels
+        // the previous one made from this browser.
+        const replacePreviousRegistration = (created) => {
+            const previous = browser.localStorage.getItem(PHONE_NAME);
+            if (!previous || previous === knownAddress) {
+                return;
+            }
+            knownAddress = previous; // just once over each connection, in case it is refused
+            const own = created.generateContactHeader(created.expires);
+            created.generateContactHeader = () => {
+                delete created.generateContactHeader; // back to normal for the renewals
+                return `${own}, <${previous}>;expires=0`;
+            };
+        };
+
         // Asks the PBX to send this extension's calls here.
         const register = () => {
             if (registerer || !phone.held) {
@@ -731,6 +750,7 @@ registry.category("services").add("webphone", {
                 }
             });
             registerer = created;
+            replacePreviousRegistration(created);
             created.register();
         };
 
@@ -777,11 +797,28 @@ registry.category("services").add("webphone", {
                     constraints: { audio: true, video: false },
                 },
             });
+            // Asterisk does not write down the address that the phone gives when registering, but
+            // the one its connection comes from, and it only shows it when it calls the phone.
+            // Cancelling a registration takes that exact address.
+            const { contact, transport } = agent;
+            const { user: name, host } = contact.uri;
+            const requestToOtherAddress = new RegExp(`^[A-Z]+ (sip:${name}@(?!${host})[^\\s>]+)`);
+            const receive = transport.onMessage;
+            transport.onMessage = (message) => {
+                const address = requestToOtherAddress.exec(message)?.[1];
+                const isRegisteredHere = agent === userAgent && registerer;
+                if (address && address !== knownAddress && isRegisteredHere) {
+                    knownAddress = address;
+                    browser.localStorage.setItem(PHONE_NAME, address);
+                }
+                receive(message);
+            };
             agent.delegate = {
                 onConnect: () => {
                     if (agent !== userAgent) {
                         return;
                     }
+                    knownAddress = null;
                     if (!refused) {
                         state.connectionError = null;
                         state.status = "connected";
