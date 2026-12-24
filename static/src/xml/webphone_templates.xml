@@ -108,6 +108,11 @@
                             <div t-if="state.heldCall" class="mt-1 text-muted">
                                 <i class="fa fa-pause me-1"/>On hold: <strong t-esc="state.heldCall.name"/>
                             </div>
+                            <div
+                                t-if="state.connectionError"
+                                class="mt-1 small text-danger text-break"
+                                t-esc="state.connectionError"
+                            />
                         </div>
 
                         <div class="input-group mb-2">

@@ -4,8 +4,16 @@ import { reactive } from "@odoo/owl";
 import { _t } from "@web/core/l10n/translation";
 import { registry } from "@web/core/registry";
 import { rpc as rpcRequest } from "@web/core/network/rpc";
+import { user } from "@web/core/user";
 
 const LOCAL_SIP_URL = "/phone/static/lib/sipjs/sip-0.21.2.min.js";
+
+// Wait before trying to get the phone working again. It doubles with every failure.
+const RETRY_MIN_DELAY = 1000;
+const RETRY_MAX_DELAY = 30000;
+// Much longer if the PBX refuses the password: PBXs block the address that insists with a
+// wrong one, and the whole office usually shares it.
+const RETRY_REFUSED_DELAY = 10 * 60 * 1000;
 
 function loadScript(src) {
     return new Promise((resolve, reject) => {
@@ -25,10 +33,10 @@ registry.category("services").add("webphone", {
             panelOpen: false,
             minimized: false,
             loading: false,
-            initialized: false,
             hasAccount: false,
             account: null,
             status: "offline",
+            connectionError: null, // why the phone cannot receive calls right now
             callStatus: "idle",
             dialNumber: "",
             incomingCaller: "",
@@ -50,6 +58,7 @@ registry.category("services").add("webphone", {
             heldCall: null, // caller waiting on hold while another one is attended
         });
 
+        const PHONE_NAME = `phone.webphone.${user.userId}`;
         let sipLibraryPromise = null;
         let initPromise = null;
         let userAgent = null;
@@ -69,6 +78,9 @@ registry.category("services").add("webphone", {
         let earlyMediaActive = false;
         let heldCall = null;
         let answering = false;
+        let retryTimer = null;
+        let failedAttempts = 0;
+        let refused = false; // the PBX did not accept the password the last time
 
         const ensureSipLibrary = async () => {
             if (window.SIP) {
@@ -84,6 +96,7 @@ registry.category("services").add("webphone", {
         };
 
         const stopUserAgent = async () => {
+            cancelRetry();
             clearAttendedState({ hangupSession: true, resumeMain: false });
             if (heldCall) {
                 const { session } = heldCall;
@@ -112,22 +125,7 @@ registry.category("services").add("webphone", {
                     console.warn("Error rejecting pending session", error);
                 }
                 pendingIncomingSession = null;
-            }
-            if (registerer) {
-                try {
-                    await registerer.unregister();
-                } catch (error) {
-                    console.warn("Error unregistering webphone", error);
-                }
-                registerer = null;
-            }
-            if (userAgent) {
-                try {
-                    await userAgent.stop();
-                } catch (error) {
-                    console.warn("Error stopping user agent", error);
-                }
-                userAgent = null;
+                setIncomingRinging(false);
             }
             currentSessionOnHold = false;
             state.holdActive = false;
@@ -138,6 +136,16 @@ registry.category("services").add("webphone", {
             state.muted = false;
             stopCallTimer();
             state.activeCall = null;
+            const agent = userAgent;
+            userAgent = null;
+            registerer = null;
+            if (agent) {
+                try {
+                    await agent.stop(); // it unregisters too
+                } catch (error) {
+                    console.warn("Error stopping user agent", error);
+                }
+            }
         };
 
         const attachRemoteStream = (sdh, { target = "primary" } = {}) => {
@@ -366,6 +374,25 @@ registry.category("services").add("webphone", {
             reattachCurrentSessionAudio();
         };
 
+        // A call only rings in the tab that has the phone, so the others point to it.
+        const otherTabs = new BroadcastChannel(PHONE_NAME);
+        let closeRingingNotice = null;
+        otherTabs.onmessage = ({ data: caller }) => {
+            closeRingingNotice?.();
+            closeRingingNotice =
+                caller &&
+                notification.add(_t("Answer it in the Odoo tab that is ringing."), {
+                    title: _t("Incoming call: %s", caller),
+                    type: "info",
+                    sticky: true,
+                });
+        };
+
+        const setIncomingRinging = (ringing) => {
+            state.incomingRinging = ringing;
+            otherTabs.postMessage(ringing ? state.incomingCaller : null);
+        };
+
         // Shows a ringing call as the one being handled. Only for when there is no
         // other: the panel must keep describing, and controlling, a call in progress.
         const showIncomingAsCurrent = (invitation, callStatus) => {
@@ -378,12 +405,13 @@ registry.category("services").add("webphone", {
         // The ringing call was declined or gave up. A call in progress is unaffected.
         const clearIncoming = () => {
             pendingIncomingSession = null;
-            state.incomingRinging = false;
+            setIncomingRinging(false);
             if (!currentSession) {
                 state.callStatus = "idle";
                 state.callDirection = "idle";
                 state.activeCall = null;
             }
+            leaveIfTaken();
         };
 
         // Puts the call in progress on hold and sets it aside so another one can be
@@ -470,6 +498,32 @@ registry.category("services").add("webphone", {
             } else if (pendingIncomingSession) {
                 showIncomingAsCurrent(pendingIncomingSession, "incoming");
             }
+            leaveIfTaken();
+        };
+
+        // Calls that nobody has answered yet are lost with the connection, and the PBX has
+        // no way to say so. Answered ones can go on: their audio takes another path.
+        const dropUnansweredCalls = () => {
+            const { SessionState } = window.SIP;
+            const lost = [pendingIncomingSession, attendedSession, currentSession].filter(
+                (session) => session && session.state !== SessionState.Established
+            );
+            if (!lost.length) {
+                return;
+            }
+            if (lost.includes(pendingIncomingSession)) {
+                clearIncoming();
+            }
+            if (lost.includes(attendedSession)) {
+                clearAttendedState({ resumeMain: false });
+            }
+            if (lost.includes(currentSession)) {
+                onCallTerminated(currentSession);
+            }
+            lost.forEach((session) => session.dispose().catch(() => {}));
+            notification.add(_t("The call was lost because the connection to the PBX dropped."), {
+                type: "danger",
+            });
         };
 
         const configureSession = (session) => {
@@ -520,25 +574,138 @@ registry.category("services").add("webphone", {
             });
         };
 
-        const startUserAgent = async () => {
-            if (!state.hasAccount) {
+        const cancelRetry = () => {
+            window.clearTimeout(retryTimer);
+            retryTimer = null;
+        };
+
+        const retryLater = () => {
+            if (retryTimer || !userAgent) {
                 return;
             }
-            await stopUserAgent();
+            let delay = RETRY_REFUSED_DELAY;
+            if (!refused) {
+                state.status = "connecting";
+                delay = Math.min(RETRY_MIN_DELAY * 2 ** failedAttempts++, RETRY_MAX_DELAY);
+            }
+            // Partly random, so that a PBX that comes back is not hit by every phone at once.
+            retryTimer = window.setTimeout(() => {
+                retryTimer = null;
+                refused = false;
+                recover();
+            }, delay * (0.5 + Math.random() / 2));
+        };
+
+        const recover = () => (userAgent?.isConnected() ? register() : connect());
+
+        // Connects to the PBX if it is not connected. Returns whether it ends up connected;
+        // if it does not, it goes on trying by itself.
+        const connect = async () => {
+            const agent = userAgent;
+            if (!agent || agent.isConnected()) {
+                return Boolean(agent);
+            }
+            cancelRetry();
+            const isFirstTime = agent.state === window.SIP.UserAgentState.Stopped;
+            try {
+                await (isFirstTime ? agent.start() : agent.reconnect());
+                return true;
+            } catch (error) {
+                if (agent === userAgent) {
+                    state.connectionError = _t("No connection to the PBX: %s", error.message);
+                    retryLater();
+                }
+                return false;
+            }
+        };
+
+        // Asks the PBX to send this extension's calls here.
+        const register = () => {
+            if (registerer || !phone.held) {
+                return;
+            }
+            if (refused) {
+                retryLater();
+                return;
+            }
+            const { Registerer, RegistererState } = window.SIP;
+            const { transport } = userAgent;
+            const connection = transport.ws;
+            const onReject = ({ message: { statusCode, reasonPhrase } }) => {
+                if (transport.ws !== connection) {
+                    return; // it gave up waiting for an answer over a connection already replaced
+                }
+                state.connectionError = _t(
+                    "The PBX did not register this extension: %s",
+                    `${statusCode} ${reasonPhrase}`
+                );
+                if ([401, 403, 407].includes(statusCode)) {
+                    refused = true;
+                    cancelRetry();
+                    retryLater();
+                    state.status = "registration_failed";
+                } else if (statusCode === 408) {
+                    // No answer at all: this connection is dead, start over with another.
+                    transport.disconnect().catch(() => {});
+                }
+            };
+            // Renewed often, because that is also what reveals a connection that died without
+            // the browser noticing.
+            const created = new Registerer(userAgent, { expires: 120, refreshFrequency: 75 });
+            // sip.js also calls it, without arguments, to renew the registration.
+            const sendRegister = created.register.bind(created);
+            created.register = () => sendRegister({ requestDelegate: { onReject } });
+            created.stateChange.addListener((newState) => {
+                if (created !== registerer) {
+                    return;
+                }
+                if (newState === RegistererState.Registered) {
+                    failedAttempts = 0;
+                    state.connectionError = null;
+                    state.status = "registered";
+                } else {
+                    dropRegisterer();
+                    retryLater();
+                }
+            });
+            registerer = created;
+            created.register();
+        };
+
+        // sip.js needs a new one after each disconnection.
+        const dropRegisterer = () => {
+            const dropped = registerer;
+            registerer = null;
+            dropped?.dispose(); // unregisters if it still can
+        };
+
+        const startUserAgent = () => {
             const SIP = window.SIP;
             const account = state.account;
             const uri = SIP.UserAgent.makeURI(`sip:${account.auth_username}@${account.domain}`);
             if (!uri) {
                 throw new Error("Invalid SIP URI, check your SIP domain/username.");
             }
-            const configuration = {
+            const openMicrophone = SIP.Web.defaultMediaStreamFactory();
+            const agent = new SIP.UserAgent({
                 uri,
                 authorizationUsername: account.auth_username,
                 authorizationPassword: account.auth_password,
                 displayName: account.user_display_name || account.extension || account.label,
                 transportOptions: {
                     server: account.ws_uri,
+                    keepAliveInterval: 30, // proxies and routers cut connections that go quiet
                 },
+                sessionDescriptionHandlerFactory: SIP.Web.defaultSessionDescriptionHandlerFactory(
+                    async (constraints, handler) => {
+                        const stream = await openMicrophone(constraints);
+                        if (!handler.peerConnection) {
+                            // The call ended in the meantime, and nobody else would turn it off.
+                            stream.getTracks().forEach((track) => track.stop());
+                        }
+                        return stream;
+                    }
+                ),
                 sessionDescriptionHandlerFactoryOptions: {
                     peerConnectionConfiguration: {
                         iceServers: buildIceServers(account),
@@ -547,33 +714,33 @@ registry.category("services").add("webphone", {
                 sessionDescriptionHandlerOptions: {
                     constraints: { audio: true, video: false },
                 },
-            };
-            userAgent = new SIP.UserAgent(configuration);
-            userAgent.delegate = {
+            });
+            agent.delegate = {
                 onConnect: () => {
-                    state.status = "connected";
+                    if (agent !== userAgent) {
+                        return;
+                    }
+                    if (!refused) {
+                        state.connectionError = null;
+                        state.status = "connected";
+                    }
+                    register();
                 },
                 onDisconnect: () => {
-                    state.status = "offline";
+                    if (agent !== userAgent) {
+                        return;
+                    }
+                    dropRegisterer();
+                    dropUnansweredCalls();
+                    retryLater();
                 },
                 onInvite: (invitation) => handleIncomingInvitation(invitation),
             };
-            await userAgent.start();
-            registerer = new SIP.Registerer(userAgent);
-            registerer.stateChange.addListener((newState) => {
-                const { RegistererState } = SIP;
-                if (newState === RegistererState.Registered) {
-                    state.status = "registered";
-                } else if (newState === RegistererState.Terminated) {
-                    state.status = "offline";
-                }
-            });
-            try {
-                await registerer.register();
-            } catch (error) {
-                state.status = "registration_failed";
-                throw error;
-            }
+            userAgent = agent;
+            refused = false;
+            failedAttempts = 0;
+            state.status = "connecting";
+            connect();
         };
 
         // The callee is alerting. A 183 (or a 180) carrying SDP means the network
@@ -600,9 +767,9 @@ registry.category("services").add("webphone", {
                 return;
             }
             pendingIncomingSession = invitation;
-            state.incomingRinging = true;
             const details = getIdentityDetails(invitation.remoteIdentity);
             state.incomingCaller = details.name;
+            setIncomingRinging(true);
             if (!currentSession) {
                 showIncomingAsCurrent(invitation, "incoming");
             }
@@ -614,36 +781,63 @@ registry.category("services").add("webphone", {
             });
         };
 
-        const ensureInitialized = async () => {
-            if (state.initialized) {
+        // To the PBX every connected tab is one more phone: they would all ring at once, and
+        // some PBXs accept only one. So the phone is in a single tab: the first one opened
+        // or, from then on, the last one where it was used.
+        const phone = createTabLock(PHONE_NAME, {
+            // If it was lost during a call that is still going on, it is already set up.
+            onTaken: () => (userAgent ? recover() : initialize()),
+            onLost: () => leaveIfTaken(),
+        });
+
+        // Disconnects this tab if another one has the phone now.
+        const leaveIfTaken = () => {
+            if (phone.held) {
                 return;
             }
-            if (initPromise) {
-                return initPromise;
+            if (currentSession || pendingIncomingSession) {
+                dropRegisterer(); // no more calls here, but this one goes on
+                return;
             }
-            state.loading = true;
-            state.error = null;
-            initPromise = (async () => {
+            stopUserAgent();
+            initPromise = null;
+            state.status = "in another tab";
+        };
+
+        const initialize = () => {
+            initPromise ??= (async () => {
+                state.loading = true;
+                state.error = null;
                 try {
-                    const result = await rpcRequest("/phone/webphone/config", {});
+                    const result = await rpcRequest("/phone/webphone/config", {}, { silent: true });
                     state.hasAccount = result.has_account;
                     state.account = result.account || null;
                     if (!state.hasAccount) {
                         state.status = "no_account";
                         return;
                     }
-                    state.dialNumber = "";
                     await ensureSipLibrary();
-                    await startUserAgent();
+                    if (phone.held && !userAgent) {
+                        startUserAgent();
+                    }
                 } catch (error) {
                     console.error("Webphone initialization error", error);
                     state.error = error.message || String(error);
+                    initPromise = null; // try again the next time the phone is used
                 } finally {
-                    state.initialized = true;
                     state.loading = false;
                 }
             })();
             return initPromise;
+        };
+
+        // For when the user is about to use the phone in this tab.
+        const ensureInitialized = async () => {
+            if (!initPromise) {
+                state.loading = true;
+            }
+            await phone.take();
+            await initialize();
         };
 
         const togglePanel = async () => {
@@ -663,7 +857,7 @@ registry.category("services").add("webphone", {
                 notification.add(_t("You do not have an active SIP account."), { type: "warning" });
                 return false;
             }
-            if (!userAgent) {
+            if (!(await connect())) {
                 notification.add(_t("Webphone is not ready yet. Please retry in a few seconds."), {
                     type: "warning",
                 });
@@ -753,7 +947,8 @@ registry.category("services").add("webphone", {
                 }
             }
             pendingIncomingSession = null;
-            state.incomingRinging = false;
+            setIncomingRinging(false);
+            state.panelOpen = true; // it has the buttons to hang up, hold and mute
             showIncomingAsCurrent(session, "connecting");
             configureSession(session);
             try {
@@ -1109,9 +1304,17 @@ registry.category("services").add("webphone", {
             state.minimized = !state.minimized;
         };
 
-        window.addEventListener("beforeunload", () => {
-            stopUserAgent();
+        // Not `beforeunload`: it also fires for mailto: links and for downloads, after which
+        // the page is still there.
+        window.addEventListener("pagehide", () => stopUserAgent());
+        window.addEventListener("online", () => {
+            // After being offline the connection may be dead even if it still looks open.
+            if (!currentSession && !pendingIncomingSession && userAgent?.isConnected()) {
+                userAgent.transport.disconnect().catch(() => {});
+            }
+            connect();
         });
+        phone.wait();
 
         return {
             state,
@@ -1141,6 +1344,58 @@ registry.category("services").add("webphone", {
         };
     },
 });
+
+// Lets only one of the browser's tabs have something. The first one that waits for it gets
+// it and, when that tab is closed, the next one does. Any of them can also take it at once.
+function createTabLock(name, { onTaken, onLost }) {
+    const { locks } = navigator; // only available over HTTPS, like the microphone
+    let current = null;
+    let waiting = false;
+    let taking = null;
+
+    const request = (options) =>
+        new Promise((resolve) => {
+            const claim = {};
+            const onGranted = () => {
+                current = claim;
+                resolve();
+                onTaken();
+                return new Promise(() => {}); // until the tab is closed or another takes it
+            };
+            if (!locks) {
+                onGranted();
+                return;
+            }
+            locks.request(name, options, onGranted).catch(() => {
+                if (current === claim) {
+                    current = null;
+                    lock.wait();
+                    onLost();
+                }
+            });
+        });
+
+    const lock = {
+        get held() {
+            return Boolean(current);
+        },
+        async wait() {
+            if (locks && !waiting) {
+                waiting = true;
+                await request({});
+                waiting = false;
+            }
+        },
+        async take() {
+            if (!current) {
+                taking ??= request({ steal: true });
+                await taking;
+                taking = null;
+            }
+        },
+    };
+    return lock;
+}
 
 // Characters humans use to make a number readable. They are either rejected by
 // SIP.UserAgent.makeURI (spaces) or, worse, accepted verbatim and sent to the
