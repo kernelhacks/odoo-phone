@@ -61,21 +61,21 @@ export class WebphonePanel extends Component {
         });
         useEffect(
             () => {
-                if (this.state.callStatus !== "incoming" && this.bannerDrag.manual) {
+                if (!this.state.incomingRinging && this.bannerDrag.manual) {
                     this.resetBannerPosition();
                 }
             },
-            () => [this.state.callStatus]
+            () => [this.state.incomingRinging]
         );
         useEffect(
             () => {
-                if (this.state.callStatus === "incoming" && this.state.incomingRinging) {
+                if (this.state.incomingRinging) {
                     this.playIncomingTone();
                 } else {
                     this.stopIncomingTone();
                 }
             },
-            () => [this.state.callStatus, this.state.incomingRinging]
+            () => [this.state.incomingRinging]
         );
         useEffect(
             () => {

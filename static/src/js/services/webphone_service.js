@@ -47,6 +47,7 @@ registry.category("services").add("webphone", {
             historyPanelOpen: false,
             callDirection: "idle", // 'incoming', 'outgoing', 'transfer', etc.
             activeCall: null,
+            heldCall: null, // caller waiting on hold while another one is attended
         });
 
         let sipLibraryPromise = null;
@@ -66,6 +67,8 @@ registry.category("services").add("webphone", {
         let callTimerStart = null;
         let callHistoryCounter = 0;
         let earlyMediaActive = false;
+        let heldCall = null;
+        let answering = false;
 
         const ensureSipLibrary = async () => {
             if (window.SIP) {
@@ -82,6 +85,12 @@ registry.category("services").add("webphone", {
 
         const stopUserAgent = async () => {
             clearAttendedState({ hangupSession: true, resumeMain: false });
+            if (heldCall) {
+                const { session } = heldCall;
+                heldCall = null;
+                state.heldCall = null;
+                session.bye().catch((error) => console.warn("Error ending held call", error));
+            }
             if (currentSession) {
                 try {
                     if (typeof currentSession.bye === "function") {
@@ -174,12 +183,21 @@ registry.category("services").add("webphone", {
             }
         };
 
-        const startCallTimer = () => {
+        // Keeps the microphone off a call until its audio is attached again.
+        const silenceMicrophone = (session) => {
+            const stream = session.sessionDescriptionHandler?.localMediaStream;
+            stream?.getAudioTracks().forEach((track) => {
+                track.enabled = false;
+            });
+            unregisterSessionStream(session);
+        };
+
+        const startCallTimer = (startedAt = Date.now()) => {
             if (callTimerId) {
                 window.clearInterval(callTimerId);
             }
-            callTimerStart = Date.now();
-            state.callDuration = 0;
+            callTimerStart = startedAt;
+            state.callDuration = Math.floor((Date.now() - startedAt) / 1000);
             callTimerId = window.setInterval(() => {
                 if (!callTimerStart) {
                     return;
@@ -223,8 +241,22 @@ registry.category("services").add("webphone", {
         };
 
         const reattachCurrentSessionAudio = () => {
-            if (currentSession?.sessionDescriptionHandler) {
+            if (currentSession?.sessionDescriptionHandler && !currentSessionOnHold) {
                 attachRemoteStream(currentSession.sessionDescriptionHandler);
+            }
+        };
+
+        // sip.js leaves in place an offer that the PBX refuses, and while it is there
+        // every later attempt to hold or resume the call fails.
+        const rollbackOffer = async (session) => {
+            const connection = session.sessionDescriptionHandler?.peerConnection;
+            if (connection?.signalingState !== "have-local-offer") {
+                return;
+            }
+            try {
+                await connection.setLocalDescription({ type: "rollback" });
+            } catch (error) {
+                console.warn("Error undoing a refused hold request", error);
             }
         };
 
@@ -256,13 +288,24 @@ registry.category("services").add("webphone", {
                 }
                 throw new Error("hold_not_supported");
             }
+            const session = currentSession;
             try {
-                await currentSession.invite({
+                await session.invite({
                     sessionDescriptionHandlerModifiers: shouldHold && holdModifier ? [holdModifier] : [],
+                    requestDelegate: { onReject: () => rollbackOffer(session) },
                 });
+                if (session !== currentSession) {
+                    // It ended, or gave way to another call, in the meantime.
+                    return;
+                }
                 currentSessionOnHold = shouldHold;
                 state.holdActive = shouldHold;
-                if (!shouldHold) {
+                if (shouldHold) {
+                    // The request has only been sent. The PBX may take a moment to
+                    // apply it, or refuse it, and until then the caller would go on
+                    // hearing what is said here.
+                    silenceMicrophone(session);
+                } else {
                     reattachCurrentSessionAudio();
                 }
             } catch (error) {
@@ -323,12 +366,96 @@ registry.category("services").add("webphone", {
             reattachCurrentSessionAudio();
         };
 
-        const onCallTerminated = () => {
+        // Shows a ringing call as the one being handled. Only for when there is no
+        // other: the panel must keep describing, and controlling, a call in progress.
+        const showIncomingAsCurrent = (invitation, callStatus) => {
+            const { name, number } = getIdentityDetails(invitation.remoteIdentity);
+            state.callStatus = callStatus;
+            state.callDirection = "incoming";
+            state.activeCall = { direction: "incoming", name, number };
+        };
+
+        // The ringing call was declined or gave up. A call in progress is unaffected.
+        const clearIncoming = () => {
+            pendingIncomingSession = null;
+            state.incomingRinging = false;
+            if (!currentSession) {
+                state.callStatus = "idle";
+                state.callDirection = "idle";
+                state.activeCall = null;
+            }
+        };
+
+        // Puts the call in progress on hold and sets it aside so another one can be
+        // answered. Returns false, after telling the user why, if that is not possible.
+        const parkCurrentCall = async () => {
+            if (heldCall || state.callStatus !== "in_call") {
+                notification.add(
+                    _t("Finish or hang up the current call before answering another one."),
+                    { type: "warning" }
+                );
+                return false;
+            }
+            const session = currentSession;
+            try {
+                await setMainCallHold(true);
+            } catch (_error) {
+                return false; // already notified by the helper
+            }
+            if (session !== currentSession) {
+                return true; // it ended by itself, there is nothing left to set aside
+            }
+            heldCall = {
+                session,
+                activeCall: state.activeCall,
+                direction: state.callDirection,
+                startedAt: callTimerStart,
+                muted: state.muted,
+            };
+            state.heldCall = state.activeCall;
+            currentSession = null;
+            currentSessionOnHold = false;
+            state.holdActive = false;
+            setMuteState(false);
+            stopCallTimer();
+            return true;
+        };
+
+        // Brings back the call set aside by parkCurrentCall. It stays on hold until the
+        // user presses Resume: nobody should find their microphone live just because
+        // the other caller hung up.
+        const restoreHeldCall = () => {
+            const { session, activeCall, direction, startedAt, muted } = heldCall;
+            heldCall = null;
+            state.heldCall = null;
+            currentSession = session;
+            currentSessionOnHold = true;
+            state.holdActive = true;
+            state.callStatus = "in_call";
+            state.callDirection = direction;
+            state.activeCall = activeCall;
+            setMuteState(muted);
+            startCallTimer(startedAt);
+            notification.add(_t("%s is still on hold. Press Resume to talk.", activeCall.name), {
+                type: "info",
+            });
+        };
+
+        const onCallTerminated = (session) => {
+            if (heldCall && session === heldCall.session) {
+                const { name } = heldCall.activeCall;
+                heldCall = null;
+                state.heldCall = null;
+                notification.add(_t("%s hung up while on hold.", name), { type: "info" });
+                return;
+            }
+            if (session !== currentSession) {
+                return;
+            }
             unregisterSessionStream(currentSession);
             currentSession = null;
             state.callStatus = "idle";
             state.callDirection = "idle";
-            state.incomingRinging = false;
             state.outgoingRinging = false;
             earlyMediaActive = false;
             currentSessionOnHold = false;
@@ -338,14 +465,20 @@ registry.category("services").add("webphone", {
             stopCallTimer();
             state.activeCall = null;
             clearAttendedState({ hangupSession: true, resumeMain: false });
+            if (heldCall) {
+                restoreHeldCall();
+            } else if (pendingIncomingSession) {
+                showIncomingAsCurrent(pendingIncomingSession, "incoming");
+            }
         };
 
         const configureSession = (session) => {
             currentSession = session;
             currentSessionOnHold = false;
             const { SessionState } = window.SIP;
+            // No onBye here: with one, sip.js leaves it to us to answer the BYE. Without
+            // it, it confirms the hangup to the PBX and moves on to Terminated.
             session.delegate = Object.assign({}, session.delegate, {
-                onBye: () => onCallTerminated(),
                 onSessionDescriptionHandler: (sdh) => attachRemoteStream(sdh, { target: "primary" }),
             });
             if (session.sessionDescriptionHandler) {
@@ -360,7 +493,7 @@ registry.category("services").add("webphone", {
                     }
                 }
                 if (newState === SessionState.Terminated) {
-                    onCallTerminated();
+                    onCallTerminated(session);
                 }
             });
         };
@@ -368,7 +501,6 @@ registry.category("services").add("webphone", {
         const configureAttendedSession = (session) => {
             const { SessionState } = window.SIP;
             session.delegate = Object.assign({}, session.delegate, {
-                onBye: () => clearAttendedState(),
                 onSessionDescriptionHandler: (sdh) => attachRemoteStream(sdh, { target: "secondary" }),
             });
             if (session.sessionDescriptionHandler) {
@@ -380,7 +512,9 @@ registry.category("services").add("webphone", {
                     state.attendedStatus = "ready";
                     state.callStatus = "attended_ready";
                 }
-                if (newState === SessionState.Terminated) {
+                // A cancelled consultation ends later, when the PBX confirms it. By then
+                // it must not take off hold whichever call is current.
+                if (newState === SessionState.Terminated && session === attendedSession) {
                     clearAttendedState();
                 }
             });
@@ -466,22 +600,16 @@ registry.category("services").add("webphone", {
                 return;
             }
             pendingIncomingSession = invitation;
-            state.callStatus = "incoming";
-            state.callDirection = "incoming";
             state.incomingRinging = true;
             const details = getIdentityDetails(invitation.remoteIdentity);
             state.incomingCaller = details.name;
-            state.activeCall = {
-                direction: "incoming",
-                name: details.name,
-                number: details.number,
-            };
+            if (!currentSession) {
+                showIncomingAsCurrent(invitation, "incoming");
+            }
             recordCallHistory(details.number || details.name, "incoming", details.name);
             invitation.stateChange.addListener((newState) => {
                 if (newState === window.SIP.SessionState.Terminated && pendingIncomingSession === invitation) {
-                    pendingIncomingSession = null;
-                    state.callStatus = "idle";
-                    state.incomingRinging = false;
+                    clearIncoming();
                 }
             });
         };
@@ -545,20 +673,10 @@ registry.category("services").add("webphone", {
         };
 
         const placeCall = async () => {
-            if (
-                [
-                    "in_call",
-                    "dialing",
-                    "attended_consult",
-                    "attended_ready",
-                    "attended_transferring",
-                    "conference",
-                ].includes(state.callStatus)
-            ) {
-                return;
-            }
             const ready = await ensureReadyForCall();
-            if (!ready) {
+            // Checked after waiting: with two quick clicks both get this far, and the
+            // second would leave the first call running with no way to hang it up.
+            if (!ready || currentSession) {
                 return;
             }
             const label = (state.dialNumber || "").trim();
@@ -584,8 +702,9 @@ registry.category("services").add("webphone", {
             state.callStatus = "dialing";
             earlyMediaActive = false;
             state.outgoingRinging = false;
+            let inviter = null;
             try {
-                const inviter = new SIP.Inviter(userAgent, destination, {
+                inviter = new SIP.Inviter(userAgent, destination, {
                     earlyMedia: true,
                     sessionDescriptionHandlerOptions: {
                         constraints: { audio: true, video: false },
@@ -598,7 +717,7 @@ registry.category("services").add("webphone", {
             } catch (error) {
                 console.error("Error placing webphone call", error);
                 notification.add(_t("Unable to place the call."), { type: "danger" });
-                onCallTerminated();
+                onCallTerminated(inviter);
             }
         };
 
@@ -608,32 +727,34 @@ registry.category("services").add("webphone", {
             if (!number) {
                 return;
             }
-            state.callDirection = "outgoing";
-            state.activeCall = {
-                direction: "outgoing",
-                name: number,
-                number: number,
-            };
             state.dialNumber = number;
             await placeCall();
         };
 
         const acceptIncoming = async () => {
-            if (!pendingIncomingSession) {
+            const session = pendingIncomingSession;
+            if (!session || answering) {
                 return;
             }
-            const session = pendingIncomingSession;
+            if (currentSession) {
+                answering = true;
+                const parked = await parkCurrentCall().finally(() => {
+                    answering = false;
+                });
+                if (!parked) {
+                    return;
+                }
+                if (pendingIncomingSession !== session) {
+                    // The second caller gave up while the first was being put on hold.
+                    if (heldCall) {
+                        restoreHeldCall();
+                    }
+                    return;
+                }
+            }
             pendingIncomingSession = null;
             state.incomingRinging = false;
-            state.callStatus = "connecting";
-            state.callDirection = "incoming";
-            if (!state.activeCall) {
-                state.activeCall = {
-                    direction: "incoming",
-                    name: state.incomingCaller || _t("Unknown"),
-                    number: state.incomingCaller || _t("Unknown"),
-                };
-            }
+            showIncomingAsCurrent(session, "connecting");
             configureSession(session);
             try {
                 await session.accept({
@@ -644,7 +765,7 @@ registry.category("services").add("webphone", {
             } catch (error) {
                 console.error("Error accepting call", error);
                 notification.add(_t("Unable to accept the call."), { type: "danger" });
-                state.callStatus = "idle";
+                onCallTerminated(session);
             }
         };
 
@@ -653,10 +774,7 @@ registry.category("services").add("webphone", {
                 return;
             }
             pendingIncomingSession.reject();
-            pendingIncomingSession = null;
-            state.callStatus = "idle";
-            state.incomingRinging = false;
-            state.activeCall = null;
+            clearIncoming();
         };
 
         const hangup = () => {

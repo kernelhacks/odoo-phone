@@ -105,6 +105,9 @@
                                     (<t t-esc="state.activeCall.number"/>)
                                 </span>
                             </div>
+                            <div t-if="state.heldCall" class="mt-1 text-muted">
+                                <i class="fa fa-pause me-1"/>On hold: <strong t-esc="state.heldCall.name"/>
+                            </div>
                         </div>
 
                         <div class="input-group mb-2">
@@ -254,7 +257,7 @@
         </div>
 
         <div
-            t-if="props.floating !== false and state.callStatus == 'incoming'"
+            t-if="props.floating !== false and state.incomingRinging"
             t-ref="incomingBanner"
             t-att-class="{
                 'o_webphone_banner': true,
