@@ -57,7 +57,11 @@ export class WebphonePanel extends Component {
         this.toneContext = null;
         this.toneMasterGain = null;
         onMounted(() => {
-            this.webphone.setAudioElements(this.remoteAudio.el, this.conferenceAudio.el);
+            // The panel of the Webphone screen goes away with it and would leave the call
+            // without sound. The floating one is always there.
+            if (this.props.floating !== false) {
+                this.webphone.setAudioElements(this.remoteAudio.el, this.conferenceAudio.el);
+            }
         });
         useEffect(
             () => {
