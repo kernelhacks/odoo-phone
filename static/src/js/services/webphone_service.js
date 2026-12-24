@@ -277,6 +277,60 @@ registry.category("services").add("webphone", {
             }
         };
 
+        // Tells the PBX how a call is now: whether it is on hold and also where this phone is,
+        // because it sends what happens in a call over the connection this arrives through.
+        const updateCall = async (session, onHold, offerOptions = {}) => {
+            const { SessionState, Web } = window.SIP;
+            const { transport } = session.userAgent;
+            const connection = transport.ws;
+            const onReject = async ({ message: { statusCode } }) => {
+                await discardOffer(session);
+                if (session.state !== SessionState.Established) {
+                    return;
+                }
+                if (statusCode === 481) {
+                    // The other person hung up, but the PBX had no way to say so.
+                    if (session === currentSession) {
+                        notification.add(
+                            _t("The call ended while there was no connection to the PBX."),
+                            { type: "info" }
+                        );
+                    }
+                    session.bye();
+                } else if (statusCode === 408) {
+                    // No answer at all: it was lost with the previous connection or, if there
+                    // has not been another one since, this one is dead.
+                    if (transport.ws === connection) {
+                        transport.disconnect().catch(() => {});
+                    } else {
+                        refreshCall(session);
+                    }
+                }
+            };
+            await session.invite({
+                // Both are always given: otherwise sip.js repeats those of the previous time.
+                sessionDescriptionHandlerModifiers: onHold ? [Web.holdModifier] : [],
+                sessionDescriptionHandlerOptions: { offerOptions },
+                requestDelegate: { onReject },
+            });
+        };
+
+        // For after a reconnection. Without it the PBX has no way to tell that the other person
+        // hung up, and here the call seems to go on, with the microphone on.
+        const refreshCall = (session) => {
+            if (session?.state !== window.SIP.SessionState.Established) {
+                return;
+            }
+            const onHold =
+                session === currentSession ? currentSessionOnHold : session === heldCall?.session;
+            // If the audio was cut off too, look for another way through for it.
+            const connection = session.sessionDescriptionHandler?.peerConnection;
+            const iceRestart = ["disconnected", "failed"].includes(connection?.iceConnectionState);
+            // sip.js refuses while it waits for the answer to an earlier update. That one was
+            // lost with the previous connection, and when sip.js gives up on it this is repeated.
+            updateCall(session, onHold, { iceRestart }).catch(() => {});
+        };
+
         const setMainCallHold = async (shouldHold, { silent = false } = {}) => {
             if (!currentSession) {
                 currentSessionOnHold = false;
@@ -307,10 +361,7 @@ registry.category("services").add("webphone", {
             }
             const session = currentSession;
             try {
-                await session.invite({
-                    sessionDescriptionHandlerModifiers: shouldHold && holdModifier ? [holdModifier] : [],
-                    requestDelegate: { onReject: () => discardOffer(session) },
-                });
+                await updateCall(session, shouldHold);
                 if (session !== currentSession) {
                     // It ended, or gave way to another call, in the meantime.
                     return;
@@ -510,13 +561,15 @@ registry.category("services").add("webphone", {
             leaveIfTaken();
         };
 
+        const getUnansweredCalls = () =>
+            [pendingIncomingSession, attendedSession, currentSession].filter(
+                (session) => session && session.state !== window.SIP.SessionState.Established
+            );
+
         // Calls that nobody has answered yet are lost with the connection, and the PBX has
         // no way to say so. Answered ones can go on: their audio takes another path.
         const dropUnansweredCalls = () => {
-            const { SessionState } = window.SIP;
-            const lost = [pendingIncomingSession, attendedSession, currentSession].filter(
-                (session) => session && session.state !== SessionState.Established
-            );
+            const lost = getUnansweredCalls();
             if (!lost.length) {
                 return;
             }
@@ -734,6 +787,7 @@ registry.category("services").add("webphone", {
                         state.status = "connected";
                     }
                     register();
+                    [heldCall?.session, attendedSession, currentSession].forEach(refreshCall);
                 },
                 onDisconnect: () => {
                     if (agent !== userAgent) {
@@ -1318,7 +1372,7 @@ registry.category("services").add("webphone", {
         window.addEventListener("pagehide", () => stopUserAgent());
         window.addEventListener("online", () => {
             // After being offline the connection may be dead even if it still looks open.
-            if (!currentSession && !pendingIncomingSession && userAgent?.isConnected()) {
+            if (userAgent?.isConnected() && !getUnansweredCalls().length) {
                 userAgent.transport.disconnect().catch(() => {});
             }
             connect();

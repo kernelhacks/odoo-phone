@@ -8,7 +8,7 @@ This module embeds a SIP/WebRTC softphone directly inside Odoo. Every internal u
 - Enforce one-to-one mapping between users and SIP extensions.
 - Provide a backend client action that loads a softphone UI in the Odoo web client.
 - Floating softphone accessible from every backend screen via the systray phone icon.
-- Calls ring as soon as Odoo is open, without opening the softphone first, and the phone reconnects by itself when it loses the PBX.
+- Calls ring as soon as Odoo is open, without opening the softphone first, and the phone reconnects by itself when it loses the PBX, also during a call.
 - Click-to-call button next to every phone field when viewing CRM, Contacts, etc.
 - Support WebSocket, STUN and TURN configuration for WebRTC connectivity.
 - Bundles `sip.js` locally so no external CDN is required.
