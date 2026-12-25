@@ -96,6 +96,13 @@
                         <p>There was an error initialising the webphone:</p>
                         <pre t-esc="state.error"/>
                     </div>
+                    <div t-elif="state.needsHttps" class="o_webphone_message">
+                        <p>
+                            The phone does not work on this page because it has no HTTPS, and without it
+                            the browser gives no access to the microphone.
+                        </p>
+                        <p>Open Odoo at its https:// address, or ask your administrator for it.</p>
+                    </div>
                     <div t-elif="!state.hasAccount" class="o_webphone_message">
                         <p>You do not have an active SIP account configured. Contact your administrator.</p>
                     </div>

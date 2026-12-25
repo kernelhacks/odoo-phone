@@ -35,6 +35,7 @@ registry.category("services").add("webphone", {
             panelOpen: false,
             minimized: false,
             loading: false,
+            needsHttps: !navigator.mediaDevices, // the browser only gives the microphone over it
             hasAccount: false,
             account: null,
             status: "offline",
@@ -1028,6 +1029,11 @@ registry.category("services").add("webphone", {
 
         // For when the user is about to use the phone in this tab.
         const ensureInitialized = async () => {
+            if (state.needsHttps) {
+                // It would ring without being able to answer, and take the place of a phone
+                // that can. The password would also reach the browser unencrypted.
+                return;
+            }
             if (!initPromise) {
                 state.loading = true;
             }
@@ -1046,7 +1052,30 @@ registry.category("services").add("webphone", {
             }
         };
 
+        // Says what could not be done and why, which is nearly always the microphone.
+        const notifyFailedCall = (message, error) => {
+            const reasons = {
+                NotAllowedError: _t(
+                    "The browser is not allowed to use the microphone. Allow it for this page and try again."
+                ),
+                NotFoundError: _t("No microphone was found. Connect one and try again."),
+                NotReadableError: _t(
+                    "The microphone does not respond. Another program may be using it."
+                ),
+            };
+            notification.add(`${message} ${reasons[error.name] || error.message}`, {
+                type: "danger",
+            });
+        };
+
         const ensureReadyForCall = async () => {
+            if (state.needsHttps) {
+                notification.add(
+                    _t("The phone needs HTTPS: without it the browser gives no access to the microphone."),
+                    { type: "warning" }
+                );
+                return false;
+            }
             await ensureInitialized();
             if (!state.hasAccount) {
                 notification.add(_t("You do not have an active SIP account."), { type: "warning" });
@@ -1102,7 +1131,7 @@ registry.category("services").add("webphone", {
                 await inviteAndTrack(inviter, target, handleOutgoingProgress);
             } catch (error) {
                 console.error("Error placing webphone call", error);
-                notification.add(_t("Unable to place the call."), { type: "danger" });
+                notifyFailedCall(_t("Unable to place the call."), error);
                 onCallTerminated(inviter);
             }
         };
@@ -1151,7 +1180,7 @@ registry.category("services").add("webphone", {
                 });
             } catch (error) {
                 console.error("Error accepting call", error);
-                notification.add(_t("Unable to accept the call."), { type: "danger" });
+                notifyFailedCall(_t("Unable to accept the call."), error);
                 onCallTerminated(session);
             }
         };
@@ -1364,7 +1393,7 @@ registry.category("services").add("webphone", {
                 await inviteAndTrack(inviter, target);
             } catch (error) {
                 console.error("Error starting attended transfer", error);
-                notification.add(_t("Unable to start the attended transfer."), { type: "danger" });
+                notifyFailedCall(_t("Unable to start the attended transfer."), error);
                 clearAttendedState({ hangupSession: true });
                 state.callStatus = currentSession ? "in_call" : "idle";
             }

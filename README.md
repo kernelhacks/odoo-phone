@@ -27,8 +27,8 @@ This module embeds a SIP/WebRTC softphone directly inside Odoo. Every internal u
 
 - Credentials are stored in plaintext to allow the web client to authenticate. Keep access restricted to trusted administrators and consider deploying at-rest encryption if required.
 - The default STUN server (`stun.l.google.com:19302`) is used when no ICE servers are defined.
-- Calls are handled through the embedded SIP.js stack, so browser permissions for microphone access must be granted.
-- The phone works in one browser tab at a time: the first one opened or, from then on, the last one where it was used. The other tabs show who is calling. This needs HTTPS, like the microphone; without it, the phone only connects when the softphone is opened.
+- Users have to open Odoo through HTTPS and allow the browser to use the microphone. Without HTTPS the browser gives no access to it, so the phone does not connect to the PBX and says why.
+- The phone works in one browser tab at a time: the first one opened or, from then on, the last one where it was used. The other tabs show who is calling.
 - The history holds the calls that go through the Odoo webphone. Those that come in while the user has no Odoo tab open, or that go through a desk phone, are only in the records of the PBX.
 - Each user sees their own calls and a **Phone Manager** sees and can delete everybody's. Nobody can edit them.
 - If Odoo does not answer when a call ends, the browser keeps the call and adds it to the history later.

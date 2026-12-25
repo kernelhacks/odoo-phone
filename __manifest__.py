@@ -1,7 +1,7 @@
 {
     "name": "Phone Webphone",
     "summary": "Embed a browser SIP softphone in Odoo with per-user extensions.",
-    "version": "19.0.1.1.0",
+    "version": "19.0.1.1.1",
     "author": "Codex Assistant",
     "depends": ["base", "web"],
     "data": [
