@@ -8,6 +8,7 @@ This module embeds a SIP/WebRTC softphone directly inside Odoo. Every internal u
 - Enforce one-to-one mapping between users and SIP extensions.
 - Provide a backend client action that loads a softphone UI in the Odoo web client.
 - Floating softphone accessible from every backend screen via the systray phone icon.
+- The softphone (by its title bar) and the notice of an incoming call can be dragged anywhere in the window. Each browser remembers where they were left.
 - Calls ring as soon as Odoo is open, without opening the softphone first, and the phone reconnects by itself when it loses the PBX, also during a call.
 - Call history: who called or was called, the contact it belongs to, when, how long and how it went (answered, missed, declined, answered by a colleague, no answer, busy or failed). The latest calls are in the softphone, with a button to call back, and all of them under *Phone -> Call History*.
 - Click-to-call button next to every phone field when viewing CRM, Contacts, etc.

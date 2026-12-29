@@ -1,7 +1,7 @@
 {
     "name": "Phone Webphone",
     "summary": "Embed a browser SIP softphone in Odoo with per-user extensions.",
-    "version": "19.0.1.1.1",
+    "version": "19.0.1.2.0",
     "author": "Codex Assistant",
     "depends": ["base", "web"],
     "data": [
@@ -17,6 +17,7 @@
         "web.assets_backend": [
             "phone/static/lib/sipjs/sip-0.21.2.min.js",
             "phone/static/src/js/services/webphone_service.js",
+            "phone/static/src/js/components/movable_hook.js",
             "phone/static/src/js/components/webphone_panel.js",
             "phone/static/src/js/components/webphone_systray.js",
             "phone/static/src/js/fields/webphone_phone_field.js",

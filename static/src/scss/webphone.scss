@@ -6,12 +6,6 @@
     width: 320px;
     z-index: 1050;
 
-    &--floating {
-        position: fixed;
-        right: 24px;
-        bottom: 24px;
-    }
-
     &__header {
         display: flex;
         align-items: center;
@@ -155,16 +149,77 @@
     gap: 0;
     position: relative;
 
+    // Its place in the window is set by movable_hook.js, as well as `data-anchor`.
     &--floating {
         position: fixed;
-        right: 24px;
-        bottom: 24px;
         align-items: flex-end;
+        width: max-content;
+        max-width: calc(100vw - 16px);
         z-index: 1050;
 
-        .o_webphone_panel--floating {
-            position: static;
+        .o_webphone_panel {
+            display: flex;
+            flex-direction: column;
+
+            &__header {
+                flex: none;
+                cursor: grab;
+                touch-action: none;
+                user-select: none;
+            }
+
+            &__body {
+                overflow-y: auto;
+            }
         }
+
+        .o_webphone_panel,
+        .o_webphone_history_panel {
+            max-height: calc(100dvh - 16px); // in a low window they scroll
+        }
+
+        .o_webphone_history_panel {
+            animation: o_webphone_history_in 0.2s ease;
+
+            &:not(.o_webphone_history_panel--open) {
+                display: none; // even if it is not seen, it would take the clicks for the page
+            }
+        }
+
+        &[data-anchor~="top"] {
+            align-items: flex-start;
+        }
+
+        // The history opens on the left of the phone, or on its right if the phone is in the left
+        // half of the window. The other way round if the page is read from right to left.
+        &[data-anchor~="start"] {
+            flex-direction: row-reverse;
+
+            .o_webphone_history_panel {
+                border: 1px solid rgba(0, 0, 0, 0.08);
+                border-left: 0;
+                border-radius: 0 12px 12px 0;
+                margin: 0 0 0 -1px;
+            }
+
+            .o_webphone_panel--history-open {
+                border-radius: 12px 0 0 12px;
+            }
+        }
+
+        &.o_dragged {
+            pointer-events: auto; // Odoo's hook takes them off, and the cursor with them
+
+            .o_webphone_panel__header {
+                cursor: grabbing;
+            }
+        }
+    }
+}
+
+@keyframes o_webphone_history_in {
+    from {
+        opacity: 0;
     }
 }
 
@@ -274,10 +329,9 @@
 }
 
 .o_webphone_banner {
-    position: fixed;
-    top: 76px;
-    left: 50%;
-    transform: translateX(-50%);
+    position: fixed; // its place in the window is set by movable_hook.js
+    width: max-content;
+    max-width: calc(100vw - 16px);
     background: var(--o-view-background-color, #fff);
     border-radius: 999px;
     box-shadow: 0 12px 35px rgba(0, 0, 0, 0.2);
@@ -288,25 +342,11 @@
     border: 1px solid rgba(0, 0, 0, 0.08);
     z-index: 1200;
     cursor: grab;
+    touch-action: none;
     user-select: none;
 
-    &--floating {
-        bottom: calc(24px + 320px + 40px);
-        top: auto;
-        left: auto;
-        right: 24px;
-        transform: none;
-    }
-
-    &--corner {
-        bottom: 24px;
-        right: 24px;
-        left: auto;
-        top: auto;
-        transform: none;
-    }
-
-    &--dragging {
+    &.o_dragged {
+        pointer-events: auto;
         cursor: grabbing;
     }
 
@@ -344,5 +384,31 @@
         display: flex;
         align-items: center;
         gap: 0.35rem;
+    }
+}
+
+// There is no room next to the phone: the history takes the place of the keypad while open.
+@include media-breakpoint-down(md) {
+    .o_webphone_wrapper--floating,
+    .o_webphone_wrapper--floating[data-anchor] {
+        flex-direction: column-reverse;
+        align-items: stretch;
+
+        .o_webphone_history_panel {
+            width: auto;
+            align-self: stretch;
+            border: 1px solid rgba(0, 0, 0, 0.1);
+            border-top: 0;
+            border-radius: 0 0 12px 12px;
+            margin: 0;
+        }
+
+        .o_webphone_panel--history-open {
+            border-radius: 12px 12px 0 0;
+
+            .o_webphone_panel__body {
+                display: none;
+            }
+        }
     }
 }
