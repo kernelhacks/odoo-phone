@@ -9,6 +9,7 @@ import {
     useRef,
     useState,
 } from "@odoo/owl";
+import { deserializeDateTime } from "@web/core/l10n/dates";
 import { useService } from "@web/core/utils/hooks";
 
 const DTMF_FREQUENCIES = {
@@ -37,6 +38,7 @@ export class WebphonePanel extends Component {
     static template = "phone.WebphonePanel";
 
     setup() {
+        this.action = useService("action");
         this.webphone = useService("webphone");
         this.state = useState(this.webphone.state);
         this.remoteAudio = useRef("remoteAudio");
@@ -57,25 +59,29 @@ export class WebphonePanel extends Component {
         this.toneContext = null;
         this.toneMasterGain = null;
         onMounted(() => {
-            this.webphone.setAudioElements(this.remoteAudio.el, this.conferenceAudio.el);
+            // The panel of the Webphone screen goes away with it and would leave the call
+            // without sound. The floating one is always there.
+            if (this.props.floating !== false) {
+                this.webphone.setAudioElements(this.remoteAudio.el, this.conferenceAudio.el);
+            }
         });
         useEffect(
             () => {
-                if (this.state.callStatus !== "incoming" && this.bannerDrag.manual) {
+                if (!this.state.incomingRinging && this.bannerDrag.manual) {
                     this.resetBannerPosition();
                 }
             },
-            () => [this.state.callStatus]
+            () => [this.state.incomingRinging]
         );
         useEffect(
             () => {
-                if (this.state.callStatus === "incoming" && this.state.incomingRinging) {
+                if (this.state.incomingRinging) {
                     this.playIncomingTone();
                 } else {
                     this.stopIncomingTone();
                 }
             },
-            () => [this.state.callStatus, this.state.incomingRinging]
+            () => [this.state.incomingRinging]
         );
         useEffect(
             () => {
@@ -141,6 +147,10 @@ export class WebphonePanel extends Component {
 
     onToggleHistoryPanel() {
         this.webphone.toggleHistoryPanel();
+    }
+
+    onOpenHistory() {
+        this.action.doAction("phone.action_phone_call");
     }
 
     onStartConference() {
@@ -286,18 +296,21 @@ export class WebphonePanel extends Component {
     }
 
     formatHistoryTimestamp(value) {
-        if (!value) {
-            return "";
-        }
-        try {
-            return new Intl.DateTimeFormat(undefined, {
-                dateStyle: "short",
-                timeStyle: "short",
-            }).format(new Date(value));
-        } catch (_error) {
-            const date = new Date(value);
-            return `${date.toLocaleDateString()} ${date.toLocaleTimeString()}`;
-        }
+        const { DateTime } = luxon;
+        const date = deserializeDateTime(value);
+        const isToday = date.hasSame(DateTime.now(), "day");
+        return date.toLocaleString(isToday ? DateTime.TIME_SIMPLE : DateTime.DATETIME_SHORT);
+    }
+
+    canCallBack({ number }) {
+        // Callers who hide their number come as "anonymous" or something of the kind.
+        return this.state.callStatus === "idle" && /\d/.test(number);
+    }
+
+    getHistoryIcon({ direction, outcome }) {
+        const arrow = direction === "incoming" ? "fa-arrow-down" : "fa-arrow-up";
+        const color = { answered: "text-success", missed: "text-danger" }[outcome] || "text-muted";
+        return `fa ${arrow} ${color}`;
     }
 
     getCallDirectionIcon(direction) {
