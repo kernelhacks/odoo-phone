@@ -3,6 +3,7 @@
     <t t-name="phone.WebphonePanel">
         <div
             t-if="state.panelOpen"
+            t-ref="wrapper"
             t-attf-class="o_webphone_wrapper #{props.floating === false ? '' : 'o_webphone_wrapper--floating'}"
         >
             <div class="o_webphone_history_panel" t-att-class="{'o_webphone_history_panel--open': state.historyPanelOpen}">
@@ -57,7 +58,8 @@
             </div>
 
             <div
-                t-attf-class="o_webphone_panel #{props.floating === false ? '' : 'o_webphone_panel--floating'} #{state.historyPanelOpen ? 'o_webphone_panel--history-open' : ''}"
+                class="o_webphone_panel"
+                t-att-class="{'o_webphone_panel--history-open': state.historyPanelOpen}"
             >
                 <div class="o_webphone_panel__header">
                     <button
@@ -70,6 +72,11 @@
                         <i class="fa fa-history"/>
                     </button>
                     <div class="o_webphone_panel__header-title">
+                        <i
+                            t-if="props.floating !== false"
+                            class="oi oi-draggable text-muted"
+                            title="Drag to move"
+                        />
                         <span class="fw-semibold">Webphone</span>
                         <span class="badge bg-secondary" t-esc="state.status"/>
                     </div>
@@ -291,18 +298,12 @@
         <div
             t-if="props.floating !== false and state.incomingRinging"
             t-ref="incomingBanner"
-            t-att-class="{
-                'o_webphone_banner': true,
-                'o_webphone_banner--floating': state.panelOpen,
-                'o_webphone_banner--corner': !state.panelOpen,
-                'o_webphone_banner--dragging': isBannerDragging()
-            }"
-            t-att-style="getBannerInlineStyle()"
-            t-on-pointerdown="onBannerPointerDown"
+            class="o_webphone_banner"
         >
+            <i class="oi oi-draggable text-muted" title="Drag to move"/>
             <div class="o_webphone_banner__content">
                 <div class="o_webphone_banner__avatar">
-                    <i class="fa fa-phone-volume"/>
+                    <i class="fa fa-volume-control-phone"/>
                 </div>
                 <div>
                     <div class="o_webphone_banner__label">Incoming call</div>
