@@ -69,6 +69,38 @@ class TestCallHistoryFromWebphone(HttpCase):
 
 
 @tagged("post_install", "-at_install")
+class TestIncomingCaller(HttpCase):
+    """What the webphone asks for when a call comes in."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.contact = cls.env["res.partner"].create({"name": "ACME", "phone": "+1 305-555-0123"})
+
+    def _ask(self, login, group, number="13055550123"):
+        new_test_user(self.env, login, groups=group)
+        self.authenticate(login, login)
+        return self.make_jsonrpc_request("/phone/webphone/contact", {"number": number})
+
+    def test_contact_who_is_calling(self):
+        found = self._ask("call_employee", "base.group_user")
+        self.assertEqual(found, {"id": self.contact.id, "name": "ACME"})
+        for number in ("13055550124", "anonymous"):
+            with self.subTest(number=number):
+                self.assertIsNone(
+                    self.make_jsonrpc_request("/phone/webphone/contact", {"number": number})
+                )
+
+    def test_only_the_contacts_the_user_can_see(self):
+        self.contact.company_id = self.env["res.company"].create({"name": "Another company"})
+        self.assertIsNone(self._ask("call_employee", "base.group_user"))
+
+    def test_not_for_portal_users(self):
+        with self.assertRaisesRegex(JsonRpcException, "AccessError"):
+            self._ask("call_portal", "base.group_portal")
+
+
+@tagged("post_install", "-at_install")
 class TestCallHistory(TransactionCase):
     @classmethod
     def setUpClass(cls):
@@ -116,7 +148,12 @@ class TestCallHistory(TransactionCase):
             ("202-555-0171", "2025550172", False),
             ("202-555-0171", "7865550171", False),
             ("555-01", "55501", False),  # too short to be sure
+            ("test-205", "test-205", True),  # an extension without a user in Odoo
+            ("202-555-0205", "test-205", False),
+            ("202-555-0171 ext. 205", "test-205", False),  # it may be of another company
             ("202-555-0171", "anonymous", False),
+            (False, "anonymous", False),
+            (False, "", False),
         ):
             contact = self.env["res.partner"].create({"name": "Contact", "phone": phone})
             with self.subTest(phone=phone, number=number):
@@ -131,6 +168,9 @@ class TestCallHistory(TransactionCase):
         self.assertEqual(find("12025550171"), person, "The one with more digits in common wins.")
         company = create({"name": "Company", "phone": "202-555-0171", "is_company": True})
         self.assertEqual(find("12025550171"), company)
+        create({"name": "Person in the office", "phone": "test-205"})
+        office = create({"name": "Office", "phone": "test-205", "is_company": True})
+        self.assertEqual(find("test-205"), office)
 
     def test_contact_of_an_extension(self):
         self.env["phone.sip.account"].create(

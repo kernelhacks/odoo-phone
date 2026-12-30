@@ -331,9 +331,9 @@
 .o_webphone_banner {
     position: fixed; // its place in the window is set by movable_hook.js
     width: max-content;
-    max-width: calc(100vw - 16px);
+    max-width: 560px;
     background: var(--o-view-background-color, #fff);
-    border-radius: 999px;
+    border-radius: 2.5rem;
     box-shadow: 0 12px 35px rgba(0, 0, 0, 0.2);
     padding: 0.4rem 0.9rem;
     display: flex;
@@ -347,7 +347,11 @@
 
     &.o_dragged {
         pointer-events: auto;
-        cursor: grabbing;
+
+        &,
+        .btn {
+            cursor: grabbing;
+        }
     }
 
     &__content {
@@ -365,6 +369,14 @@
         align-items: center;
         justify-content: center;
         color: var(--o-brand-odoo, #875a7b);
+        flex: none;
+        overflow: hidden;
+
+        img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
     }
 
     &__label {
@@ -377,13 +389,28 @@
     &__name {
         font-weight: 600;
         font-size: 1rem;
-        color: var(--o-black);
     }
 
     &__actions {
         display: flex;
         align-items: center;
         gap: 0.35rem;
+        flex: none;
+    }
+
+    // The buttons go below, to leave the whole width for the name.
+    @include media-breakpoint-down(sm) {
+        max-width: calc(100vw - 16px);
+        flex-wrap: wrap;
+
+        &__content {
+            flex: 1 1 0;
+        }
+
+        &__actions {
+            flex: 0 0 100%;
+            justify-content: flex-end;
+        }
     }
 }
 

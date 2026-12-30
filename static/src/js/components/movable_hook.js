@@ -76,6 +76,7 @@ function readSpot(storageKey) {
  * @param {{ el: HTMLElement | null }} params.ref the element, which may come and go
  * @param {string} params.elements selector of that same element
  * @param {string} [params.handle] what it is dragged by, instead of the whole element
+ * @param {string} [params.ignore] what it is not dragged by
  * @param {string} [params.anchor] the part that stays in place when the rest comes and goes
  * @param {string} params.storageKey
  * @param {(el: HTMLElement) => Object} params.getDefaultSpot its place until the user moves it,
@@ -106,9 +107,9 @@ export function useMovable({ ref, anchor, storageKey, getDefaultSpot, onMoved, .
     };
 
     const drag = useDragInWindow({
+        ignore: "button",
         ...params,
         ref,
-        ignore: "button",
         touchDelay: 0,
         edgeScrolling: { enabled: false },
         onWillStartDrag: ({ element, container }) => {
