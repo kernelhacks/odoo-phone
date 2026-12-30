@@ -148,7 +148,12 @@ class TestCallHistory(TransactionCase):
             ("202-555-0171", "2025550172", False),
             ("202-555-0171", "7865550171", False),
             ("555-01", "55501", False),  # too short to be sure
+            ("test-205", "test-205", True),  # an extension without a user in Odoo
+            ("202-555-0205", "test-205", False),
+            ("202-555-0171 ext. 205", "test-205", False),  # it may be of another company
             ("202-555-0171", "anonymous", False),
+            (False, "anonymous", False),
+            (False, "", False),
         ):
             contact = self.env["res.partner"].create({"name": "Contact", "phone": phone})
             with self.subTest(phone=phone, number=number):
@@ -163,6 +168,9 @@ class TestCallHistory(TransactionCase):
         self.assertEqual(find("12025550171"), person, "The one with more digits in common wins.")
         company = create({"name": "Company", "phone": "202-555-0171", "is_company": True})
         self.assertEqual(find("12025550171"), company)
+        create({"name": "Person in the office", "phone": "test-205"})
+        office = create({"name": "Office", "phone": "test-205", "is_company": True})
+        self.assertEqual(find("test-205"), office)
 
     def test_contact_of_an_extension(self):
         self.env["phone.sip.account"].create(

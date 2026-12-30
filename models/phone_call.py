@@ -5,7 +5,7 @@ from odoo import api, fields, models
 
 # Digits compared from the end to tell whether two numbers are the same one, because each
 # may come with or without its country code or the prefix to dial out. Fewer than the
-# minimum are not enough to be sure.
+# minimum are not enough to be sure: a shorter number, such as an extension, is compared whole.
 MIN_SHARED_DIGITS = 7
 MAX_SHARED_DIGITS = 10
 
@@ -144,14 +144,17 @@ class PhoneCall(models.Model):
         if account:
             return account.user_id.partner_id.sudo(False)
         partners = self.env["res.partner"]
+        # A company shares its number with its people, and there is no telling who called.
+        order = "is_company desc, id"
         digits = _get_digits(number)
-        if len(digits) < MIN_SHARED_DIGITS:
+        if not digits:
             return partners
+        if len(digits) < MIN_SHARED_DIGITS:
+            return partners.search([("phone", "=", number)], order=order, limit=1)
         # Whatever separates the digits in the contact. What this lets through is checked below.
         pattern = "%".join(["", *digits[-MIN_SHARED_DIGITS:], ""])
         shared_digits = {}
-        # A company shares its number with its people, and there is no telling who called.
-        for partner in partners.search([("phone", "=like", pattern)], order="is_company desc, id"):
+        for partner in partners.search([("phone", "=like", pattern)], order=order):
             # The field may hold one number, or several, or an extension after the number.
             for phone in (partner.phone, *re.split(r"[^\d\s()+.–—-]+", partner.phone)):
                 other = _get_digits(phone)
