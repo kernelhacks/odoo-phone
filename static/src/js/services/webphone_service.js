@@ -42,9 +42,9 @@ registry.category("services").add("webphone", {
             connectionError: null, // why the phone cannot receive calls right now
             callStatus: "idle",
             dialNumber: "",
-            incomingCaller: "",
             error: null,
             incomingRinging: false,
+            incomingCall: null, // the one that is ringing or, if none is, the last one that did
             outgoingRinging: false,
             attendedActive: false,
             attendedReady: false,
@@ -536,16 +536,38 @@ registry.category("services").add("webphone", {
 
         const setIncomingRinging = (ringing) => {
             state.incomingRinging = ringing;
-            otherTabs.postMessage(ringing ? state.incomingCaller : null);
+            otherTabs.postMessage(ringing ? state.incomingCall.name : null);
         };
 
         // Shows a ringing call as the one being handled. Only for when there is no
         // other: the panel must keep describing, and controlling, a call in progress.
-        const showIncomingAsCurrent = (invitation, callStatus) => {
-            const { name, number } = getIdentityDetails(invitation.remoteIdentity);
+        const showIncomingAsCurrent = (callStatus) => {
             state.callStatus = callStatus;
             state.callDirection = "incoming";
-            state.activeCall = { direction: "incoming", name, number };
+            state.activeCall = state.incomingCall;
+        };
+
+        // The PBX says the number and sometimes a name. If the number belongs to a contact, this
+        // shows that one instead, wherever the call is by then: ringing, answered or on hold.
+        const findContact = async (call) => {
+            let contact = null;
+            try {
+                contact = await rpcRequest(
+                    "/phone/webphone/contact",
+                    { number: call.number },
+                    { silent: true }
+                );
+            } catch (error) {
+                console.warn("Error looking for the contact who is calling", error);
+            }
+            if (!contact) {
+                return;
+            }
+            call.name = contact.name;
+            call.contactId = contact.id;
+            if (state.incomingRinging && state.incomingCall === call) {
+                setIncomingRinging(true); // for the other tabs, which only know the first name
+            }
         };
 
         // The ringing call was declined or gave up. A call in progress is unaffected.
@@ -642,7 +664,7 @@ registry.category("services").add("webphone", {
             if (heldCall) {
                 restoreHeldCall();
             } else if (pendingIncomingSession) {
-                showIncomingAsCurrent(pendingIncomingSession, "incoming");
+                showIncomingAsCurrent("incoming");
             }
             leaveIfTaken();
         };
@@ -965,11 +987,12 @@ registry.category("services").add("webphone", {
                     }
                 },
             };
-            state.incomingCaller = name;
+            state.incomingCall = { direction: "incoming", name, number, contactId: null };
             setIncomingRinging(true);
             if (!currentSession) {
-                showIncomingAsCurrent(invitation, "incoming");
+                showIncomingAsCurrent("incoming");
             }
+            findContact(state.incomingCall);
             invitation.stateChange.addListener((newState) => {
                 if (newState === window.SIP.SessionState.Terminated && pendingIncomingSession === invitation) {
                     clearIncoming();
@@ -1170,7 +1193,7 @@ registry.category("services").add("webphone", {
             pendingIncomingSession = null;
             setIncomingRinging(false);
             state.panelOpen = true; // it has the buttons to hang up, hold and mute
-            showIncomingAsCurrent(session, "connecting");
+            showIncomingAsCurrent("connecting");
             configureSession(session);
             try {
                 await session.accept({

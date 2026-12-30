@@ -69,6 +69,38 @@ class TestCallHistoryFromWebphone(HttpCase):
 
 
 @tagged("post_install", "-at_install")
+class TestIncomingCaller(HttpCase):
+    """What the webphone asks for when a call comes in."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.contact = cls.env["res.partner"].create({"name": "ACME", "phone": "+1 305-555-0123"})
+
+    def _ask(self, login, group, number="13055550123"):
+        new_test_user(self.env, login, groups=group)
+        self.authenticate(login, login)
+        return self.make_jsonrpc_request("/phone/webphone/contact", {"number": number})
+
+    def test_contact_who_is_calling(self):
+        found = self._ask("call_employee", "base.group_user")
+        self.assertEqual(found, {"id": self.contact.id, "name": "ACME"})
+        for number in ("13055550124", "anonymous"):
+            with self.subTest(number=number):
+                self.assertIsNone(
+                    self.make_jsonrpc_request("/phone/webphone/contact", {"number": number})
+                )
+
+    def test_only_the_contacts_the_user_can_see(self):
+        self.contact.company_id = self.env["res.company"].create({"name": "Another company"})
+        self.assertIsNone(self._ask("call_employee", "base.group_user"))
+
+    def test_not_for_portal_users(self):
+        with self.assertRaisesRegex(JsonRpcException, "AccessError"):
+            self._ask("call_portal", "base.group_portal")
+
+
+@tagged("post_install", "-at_install")
 class TestCallHistory(TransactionCase):
     @classmethod
     def setUpClass(cls):

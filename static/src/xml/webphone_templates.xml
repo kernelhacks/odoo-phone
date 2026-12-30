@@ -131,7 +131,15 @@
                                 t-if="state.activeCall"
                                 class="o_webphone_call_details mt-1 d-flex align-items-center gap-2 flex-wrap"
                             >
-                                <strong t-esc="state.activeCall.name"/>
+                                <button
+                                    t-if="state.activeCall.contactId"
+                                    type="button"
+                                    class="btn btn-link border-0 p-0 fw-bold text-start"
+                                    title="Open contact"
+                                    t-on-click="() => this.onOpenContact(state.activeCall)"
+                                    t-esc="state.activeCall.name"
+                                />
+                                <strong t-else="" t-esc="state.activeCall.name"/>
                                 <span
                                     t-if="state.activeCall.number and state.activeCall.number != state.activeCall.name"
                                     class="text-muted"
@@ -303,11 +311,31 @@
             <i class="oi oi-draggable text-muted" title="Drag to move"/>
             <div class="o_webphone_banner__content">
                 <div class="o_webphone_banner__avatar">
-                    <i class="fa fa-volume-control-phone"/>
+                    <img
+                        t-if="state.incomingCall.contactId"
+                        t-attf-src="/web/image/res.partner/{{state.incomingCall.contactId}}/avatar_128"
+                        alt=""
+                        draggable="false"
+                    />
+                    <i t-else="" class="fa fa-volume-control-phone"/>
                 </div>
                 <div>
                     <div class="o_webphone_banner__label">Incoming call</div>
-                    <div class="o_webphone_banner__name" t-esc="state.incomingCaller"/>
+                    <!-- synthetic, so that letting go of it after a drag does not count as a click -->
+                    <button
+                        t-if="state.incomingCall.contactId"
+                        type="button"
+                        class="btn btn-link border-0 p-0 text-start o_webphone_banner__name"
+                        title="Open contact"
+                        t-on-click.synthetic="() => this.onOpenContact(state.incomingCall)"
+                        t-esc="state.incomingCall.name"
+                    />
+                    <div t-else="" class="o_webphone_banner__name" t-esc="state.incomingCall.name"/>
+                    <div
+                        t-if="state.incomingCall.number !== state.incomingCall.name"
+                        class="small text-muted"
+                        t-esc="state.incomingCall.number"
+                    />
                 </div>
             </div>
             <div class="o_webphone_banner__actions">

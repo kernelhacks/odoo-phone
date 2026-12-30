@@ -14,3 +14,8 @@ class PhoneWebphoneController(http.Controller):
         calls = request.env["phone.call"]
         calls._add_webphone_calls(finished)
         return calls._get_recent_webphone_calls()
+
+    @http.route("/phone/webphone/contact", type="jsonrpc", auth="user")
+    def phone_webphone_contact(self, number):
+        """Tell the webphone which contact is calling from a number."""
+        return request.env["phone.call"]._get_webphone_contact(number)

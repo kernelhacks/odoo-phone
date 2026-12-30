@@ -130,6 +130,13 @@ class PhoneCall(models.Model):
         ]
 
     @api.model
+    def _get_webphone_contact(self, number):
+        """Return the contact that a number belongs to as the webphone shows it, or None."""
+        self.check_access("read")  # as with the history, not for portal users
+        partner = self._find_partner(number)
+        return {"id": partner.id, "name": partner.display_name} if partner else None
+
+    @api.model
     def _find_partner(self, number):
         """Return the contact that a number belongs to, or none."""
         # In sudo because the accounts hold passwords and only managers can read them.

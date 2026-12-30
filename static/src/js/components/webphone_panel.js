@@ -72,6 +72,7 @@ export class WebphonePanel extends Component {
             const updateBanner = useMovable({
                 ref: this.bannerRef,
                 elements: ".o_webphone_banner",
+                ignore: ".o_webphone_banner__actions",
                 storageKey: `${storageKey}.incoming`,
                 getDefaultSpot: (banner) => this.getBannerSpot(banner),
             });
@@ -157,6 +158,15 @@ export class WebphonePanel extends Component {
 
     onOpenHistory() {
         this.action.doAction("phone.action_phone_call");
+    }
+
+    onOpenContact({ contactId }) {
+        this.action.doAction({
+            type: "ir.actions.act_window",
+            res_model: "res.partner",
+            res_id: contactId,
+            views: [[false, "form"]],
+        });
     }
 
     onStartConference() {
